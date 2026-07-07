@@ -127,7 +127,7 @@ loralib==0.1.2
 mamba==1.5.10
 Markdown==3.7
 markdown-it-py==3.0.0
-MarkupSafe==2.1.5
+MarkupSafe==3.0.3
 marshmallow==3.23.1
 math-verify==0.7.0
 mathruler==0.1.0
