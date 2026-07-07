@@ -179,7 +179,7 @@ outlines_core==0.1.26
 packaging==24.1
 pandas==2.2.3
 parameterized==0.9.0
-parso==0.8.4
+parso==0.8.7
 partial-json-parser==0.2.1.1.post4
 peft==0.14.0
 pexpect==4.9.0
