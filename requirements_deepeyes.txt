@@ -121,7 +121,7 @@ liger_kernel==0.5.2
 lightning-utilities==0.11.8
 linkify-it-py==2.0.3
 llguidance==0.7.20
-llvmlite==0.43.0
+llvmlite==0.48.0
 lm-format-enforcer==0.10.11
 loralib==0.1.2
 mamba==1.5.10
