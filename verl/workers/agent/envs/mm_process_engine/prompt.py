@@ -86,7 +86,11 @@ The zoomed image will be provided in the next turn. Otherwise, provide your answ
 # Tools
 You are provided with function signatures within <tools></tools> XML tags:
 <tools>
-{"type":"function","function":{"name":"image_zoom_in_tool","description":"Zoom in on a specific region of an image by cropping it based on a bounding box (bbox) and an optional object label.","parameters":{"type":"object","properties":{"bbox_2d":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"The bounding box of the region to zoom in, as [x1, y1, x2, y2], where (x1, y1) is the top-left corner and (x2, y2) is the bottom-right corner."},"label":{"type":"string","description":"The name or label of the object in the specified bounding box (optional)."}},"required":["bbox"]}}}
+{"type":"function","function":{"name":"image_zoom_in_tool","description":"Zoom in on a specific region of an image by cropping it based on a bounding box (bbox) and an optional object label.","parameters":{"type":"object","properties":{"bbox_2d":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"The bounding box of the region to zoom in, as [x1, y1, x2, y2], where (x1, y1) is the top-left corner and (x2, y2) is the bottom-right corner."},"label":{"type":"string","description":"The name or label of the object in the specified bounding box (optional)."}},"required":["bbox_2d"]}}}
+{"type":"function","function":{"name":"image_rotate_tool","description":"Rotate the current image by a specified angle.","parameters":{"type":"object","properties":{"angle":{"type":"number","description":"Rotation angle in degrees. Positive values rotate counterclockwise."},"expand":{"type":"boolean","description":"Whether to expand the output image to fit the rotated result."}},"required":["angle"]}}}
+{"type":"function","function":{"name":"image_flip_tool","description":"Flip the current image horizontally or vertically.","parameters":{"type":"object","properties":{"direction":{"type":"string","enum":["horizontal","vertical","left_right","top_bottom","lr","tb"],"description":"Flip direction."}},"required":["direction"]}}}
+{"type":"function","function":{"name":"image_resize_tool","description":"Resize the current image by a scale factor or explicit target size.","parameters":{"type":"object","properties":{"scale":{"type":"number","description":"Resize scale factor."},"width":{"type":"integer","description":"Target width in pixels."},"height":{"type":"integer","description":"Target height in pixels."}},"required":[]}}}
+{"type":"function","function":{"name":"image_reset_tool","description":"Reset the current image back to the original image for this session.","parameters":{"type":"object","properties":{},"required":[]}}}
 </tools>
 
 # How to call a tool
@@ -101,7 +105,7 @@ You may call **one or more** functions to assist with the user query.
 {"name": "image_zoom_in_tool", "arguments": {"bbox_2d": [10, 20, 100, 200], "label": "the apple on the desk"}}  
 </tool_call>
 <tool_call>  
-{"name": "image_zoom_in_tool", "arguments": {"bbox_2d": [8, 40, 50, 150], "label": "the person under the tree"}}  
+{"name": "image_rotate_tool", "arguments": {"angle": 90, "expand": true}}  
 </tool_call>"""
 
     # USER_PROMPT_V5 = "\nThink first, call **image_zoom_in_tool** one or more times if needed, i.e., <think>...</think>  <tool_call>...</tool_call> <tool_call>...</tool_call> (if any tools needed) OR <answer>...</answer> (if no tools needed)."
@@ -111,5 +115,5 @@ You may call **one or more** functions to assist with the user query.
 # Then execute one action: <tool_call> tools </tool_call> OR <answer> complete response </answer>
 # """
     
-    TURN_PROMPT_V5 = "\nThink in the mind first, and then decide whether to call tools one or more times OR provide final answer. Format strictly as: <think>...</think> <tool_call>...</tool_call> <tool_call>...</tool_call> (if any tools needed) OR <answer>...</answer> (if no tools needed)."
+    TURN_PROMPT_V5 = "\nThink in the mind first, and then decide whether to call tools one or more times OR provide final answer. You may chain tools by using the current image returned by the previous step. Format strictly as: <think>...</think> <tool_call>...</tool_call> <tool_call>...</tool_call> (if any tools needed) OR <answer>...</answer> (if no tools needed)."
     USER_PROMPT_V5 = TURN_PROMPT_V5

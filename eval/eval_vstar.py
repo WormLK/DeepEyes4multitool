@@ -13,6 +13,7 @@ import base64
 import io
 from openai import OpenAI
 import requests
+import ast
 
 
 parser = argparse.ArgumentParser()
@@ -56,7 +57,7 @@ instruction_prompt_system = """You are a helpful assistant.
 You may call one or more functions to assist with the user query.
 You are provided with function signatures within <tools></tools> XML tags:
 <tools>
-{"type":"function","function":{"name":"image_zoom_in_tool","description":"Zoom in on a specific region of an image by cropping it based on a bounding box (bbox) and an optional object label.","parameters":{"type":"object","properties":{"bbox_2d":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"The bounding box of the region to zoom in, as [x1, y1, x2, y2], where (x1, y1) is the top-left corner and (x2, y2) is the bottom-right corner."},"label":{"type":"string","description":"The name or label of the object in the specified bounding box (optional)."}},"required":["bbox"]}}}
+{"type":"function","function":{"name":"image_zoom_in_tool","description":"Zoom in on a specific region of an image by cropping it based on a bounding box (bbox) and an optional object label.","parameters":{"type":"object","properties":{"bbox_2d":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"The bounding box of the region to zoom in, as [x1, y1, x2, y2], where (x1, y1) is the top-left corner and (x2, y2) is the bottom-right corner."},"label":{"type":"string","description":"The name or label of the object in the specified bounding box (optional)."}},"required":["bbox_2d"]}}}
 </tools>
 
 # How to call a tool
@@ -65,11 +66,16 @@ Return a json object with function name and arguments within <tool_call></tool_c
 {"name": <function-name>, "arguments": <args-json-object>}
 </tool_call>
 
+Rules:
+- If you call image_zoom_in_tool, arguments must include bbox_2d with exactly four numeric pixel coordinates.
+- Do not call image_zoom_in_tool with only a label.
+- If you cannot estimate a bbox_2d, do not call the tool; answer directly.
+
 **Example**:  
 <tool_call>  
 {"name": "image_zoom_in_tool", "arguments": {"bbox_2d": [10, 20, 100, 200], "label": "the apple on the desk"}}  
 </tool_call>"""
-USER_PROMPT_V2 = "\nThink first, call **image_zoom_in_tool** if needed, then answer. Format strictly as:  <think>...</think>  <tool_call>...</tool_call> (if tools needed)  <answer>...</answer> "
+USER_PROMPT_V2 = "\nThink first, call **image_zoom_in_tool** if needed, then answer. If you call the tool, you must provide bbox_2d as [x1, y1, x2, y2] with four numeric pixel coordinates. Never call the tool with only a label. If you cannot estimate a bbox, answer directly. Format strictly as:  <think>...</think>  <tool_call>...</tool_call> (if tools needed)  <answer>...</answer> "
 
 instruction_prompt_before = """Question: {question}
 Options: {options}
@@ -79,6 +85,39 @@ user_prompt = USER_PROMPT_V2
 
 start_token = "<tool_call>"
 end_token = "</tool_call>"
+
+
+def extract_answer_text(text):
+    if text and '</answer>' in text and '<answer>' in text:
+        return text.split('<answer>')[1].split('</answer>')[0].strip()
+    return None
+
+
+def extract_tool_call(text):
+    if not text or start_token not in text or end_token not in text:
+        return None
+    action = text.split(start_token)[1].split(end_token)[0].strip()
+    try:
+        return json.loads(action)
+    except json.JSONDecodeError:
+        parsed = ast.literal_eval(action)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"tool call is not a dict: {action}")
+        return parsed
+
+
+def normalize_bbox(bbox, image):
+    if not isinstance(bbox, list) or len(bbox) != 4:
+        raise ValueError(f"invalid bbox: {bbox}")
+    width, height = image.size
+    left, top, right, bottom = [int(round(float(x))) for x in bbox]
+    left = max(0, min(width, left))
+    right = max(0, min(width, right))
+    top = max(0, min(height, top))
+    bottom = max(0, min(height, bottom))
+    if right <= left or bottom <= top:
+        raise ValueError(f"empty bbox after clipping: {[left, top, right, bottom]}")
+    return [left, top, right, bottom]
 
 def encode_image_to_base64(image_path):
     with open(image_path, "rb") as image_file:
@@ -172,8 +211,8 @@ def process(img_arg):
     try_count = 0
     turn_idx = 0
     try:
-        while '</answer>' not in response_message:
-            if '</answer>' in response_message and '<answer>' in response_message:
+        while extract_answer_text(response_message) is None:
+            if extract_answer_text(response_message) is not None:
                 break
 
             if try_count > 10:
@@ -187,17 +226,36 @@ def process(img_arg):
                 "stop": ["<|im_end|>\n".strip()],
             }
             response = client.chat.completions.create(**params)
-            response_message = response.choices[0].message.content
+            response_message = response.choices[0].message.content or ""
+            print_messages.append(
+                {
+                    "role": "assistant",
+                    "content": response_message,
+                }
+            )
+            if not response_message:
+                status = "empty_response"
+                break
             
-            if start_token in response_message:
-                action_list = response_message.split(start_token)[1].split(end_token)[0].strip()
-                action_list = eval(action_list)
+            if start_token in response_message and end_token in response_message:
+                try:
+                    action_list = extract_tool_call(response_message)
+                except Exception as e:
+                    status = "malformed_tool_call"
+                    print(f"Malformed tool call in {img}: {e}")
+                    break
 
                 bbox_list = []
                 cropped_pil_image_content_list = []
 
-                bbox_str = action_list['arguments']['bbox_2d']
-                bbox = bbox_str
+                tool_args = action_list.get('arguments') or {}
+                bbox = tool_args.get('bbox_2d') or tool_args.get('bbox')
+                try:
+                    bbox = normalize_bbox(bbox, pil_img)
+                except Exception as e:
+                    status = "invalid_tool_call"
+                    print(f"Invalid tool call in {img}: {e}; raw={response_message[:300]!r}")
+                    break
                 left, top, right, bottom = bbox
                 cropped_image = pil_img.crop((left, top, right, bottom))
                 new_w, new_h = smart_resize((right - left), (bottom - top), factor=IMAGE_FACTOR)
@@ -233,10 +291,6 @@ def process(img_arg):
             
                 p_message =[
                     {
-                        "role": "assistant",
-                        "content": response_message,
-                    },
-                    {
                         "role": "user",
                         "content": [
                             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,"}},
@@ -246,26 +300,17 @@ def process(img_arg):
                 ]
                 print_messages.extend(p_message)
                 turn_idx += 1
-            else:
-                p_message =[
-                    {
-                        "role": "assistant",
-                        "content": response_message,
-                    }
-                ]
-                print_messages.extend(p_message)
-
-
             try_count += 1
     except Exception as e:
         print(f"Error!!!!", e)
         status = 'error'
                 
 
-    if '</answer>' in response_message and '<answer>' in response_message:
-        output_text = response_message.split('<answer>')[1].split('</answer>')[0].strip()
+    answer_text = extract_answer_text(response_message)
+    if answer_text is not None:
+        output_text = answer_text
     else:
-        output_text = response_message
+        output_text = response_message or ""
 
     save_info = {}
     save_info['image'] = img

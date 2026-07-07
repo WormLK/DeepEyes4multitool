@@ -15,12 +15,17 @@ class VisualToolBoxV5(ToolBase):
     # user_prompt = "Here is the cropped image returned after you calling the function {}.\nIf the images provided above are sufficient to answer the user's question, please put your final answer within <answer></answer>. Otherwise you can continue to call tools within <tool_call></tool_call>."
     user_prompt = PROMPT.TURN_PROMPT_V5
     max_action_per_turn = 3
+    max_resize_pixels = 4096 * 4096
+
     def __init__(self, _name, _desc, _params, **kwargs):
         super().__init__(
             name=self.name,
         )
         self.chatml_history = []
-        self.multi_modal_data = None  # To store the current image being processed
+        self.multi_modal_data = None
+        self.original_image = None
+        self.current_image = None
+        self.history = []
 
 
     def extract_answer(self, action_string: str) -> Dict[str, any]:
@@ -60,7 +65,8 @@ class VisualToolBoxV5(ToolBase):
         #     return obs, 0.0, False, {}
         if len(action) > self.max_action_per_turn:
             action = action[:self.max_action_per_turn]
-        current_image = []
+        response_images = []
+        tool_names = []
         tool_call_str = "\n"
         try:
             for act in action:
@@ -70,43 +76,26 @@ class VisualToolBoxV5(ToolBase):
                 tool_name = tool_call["name"]
                 args = tool_call["arguments"]
 
-                if tool_name == "image_zoom_in_tool":
-                    # Zoom in by cropping the image
-                    # image_path = args["image_path"]
-                    bbox = args["bbox_2d"]
-                    bbox = self.maybe_resize_bbox(*bbox)
-                    if not bbox:
-                        raise ValueError(f"ZOOM IN ARGUMENTS ARE INVALID")
-                    # img = Image.open(image_path)
-                    img = self.multi_modal_data['image'][0]
-                    cropped_img = img.crop(bbox)
-                    current_image.append(cropped_img)
-                    
-                elif tool_name == "image_rotate_tool":
-                    # Rotate the image
-                    # image_path = args["image_path"]
-                    angle = args["angle"]
-                    # img = Image.open(image_path)
-                    img = self.multi_modal_data['image'][0]
-                    rotated_img = img.rotate(angle)
-                    current_image.append(rotated_img)
-                    
-                else:
-                    raise ValueError(f"Unknown tool name: {tool_name}")
+                processed_image, op_info = self.apply_tool(tool_name, args)
+                self.current_image = processed_image
+                self.update_current_size()
+                self.history.append(op_info)
+                tool_names.append(tool_name)
+                response_images.append(processed_image)
             # Prepare the observation
             tool_response = "<tool_response>" +"\n" +  "<image>" + "\n" + "</tool_response>" + "\n"
-            tool_response = tool_response * len(current_image)
+            tool_response = tool_response * len(response_images)
             # obs = {
             #     "prompt": "<|im_end|>\n<|im_start|>user\n" + "<tool_response>" + image_token + "</tool_response>" + self.user_prompt.format(tool_call_str) + "<|im_end|>\n<|im_start|>assistant\n",
             #     "multi_modal_data": {"image": current_image}
             # }
             obs = {
                 "prompt": "<|im_end|>\n<|im_start|>user\n" + tool_response + self.user_prompt+ "<|im_end|>\n<|im_start|>assistant\n",
-                "multi_modal_data": {"image": current_image}
+                "multi_modal_data": {"image": response_images}
             }
             reward = 0.0  # Reward for successful tool call with correct JSON
             done = False
-            info = {"status": "success", "tool_used": tool_name}
+            info = {"status": "success", "tool_used": tool_names[-1], "tool_history": self.history.copy()}
             print(f'[DEBUG] SUCCESS ACTION {action_string=}')
             return obs, reward, done, info
         except Exception as e:
@@ -123,9 +112,82 @@ class VisualToolBoxV5(ToolBase):
         self.multi_modal_data = origin_multi_modal_data
         assert 'image' in self.multi_modal_data.keys(), f'[ERROR] {origin_multi_modal_data=}'
         assert len(self.multi_modal_data['image']) > 0, f'[ERROR] {self.multi_modal_data["image"]=}'
-        
-        self.height = self.multi_modal_data['image'][0].height
-        self.width = self.multi_modal_data['image'][0].width
+
+        self.original_image = self.multi_modal_data['image'][0]
+        self.current_image = self.original_image
+        self.history = []
+        self.update_current_size()
+
+    def update_current_size(self):
+        self.height = self.current_image.height
+        self.width = self.current_image.width
+
+    def apply_tool(self, tool_name, args):
+        if tool_name == "image_zoom_in_tool":
+            bbox = args.get("bbox_2d", args.get("bbox"))
+            if not bbox or len(bbox) != 4:
+                raise ValueError("ZOOM IN ARGUMENTS ARE INVALID")
+            bbox = self.maybe_resize_bbox(*bbox)
+            if not bbox:
+                raise ValueError("ZOOM IN ARGUMENTS ARE INVALID")
+            image = self.current_image.crop(bbox)
+            return image, {"tool": tool_name, "bbox_2d": bbox, "size": image.size}
+
+        if tool_name == "image_rotate_tool":
+            angle = args.get("angle")
+            if not isinstance(angle, (int, float)):
+                raise ValueError("ROTATE ARGUMENTS ARE INVALID")
+            expand = bool(args.get("expand", True))
+            image = self.current_image.rotate(angle, expand=expand)
+            return image, {"tool": tool_name, "angle": angle, "expand": expand, "size": image.size}
+
+        if tool_name == "image_flip_tool":
+            direction = args.get("direction", args.get("mode", "horizontal"))
+            if direction in ("horizontal", "left_right", "lr"):
+                image = self.current_image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            elif direction in ("vertical", "top_bottom", "tb"):
+                image = self.current_image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            else:
+                raise ValueError("FLIP ARGUMENTS ARE INVALID")
+            return image, {"tool": tool_name, "direction": direction, "size": image.size}
+
+        if tool_name == "image_resize_tool":
+            image, resize_info = self.resize_current_image(args)
+            resize_info["tool"] = tool_name
+            return image, resize_info
+
+        if tool_name == "image_reset_tool":
+            image = self.original_image
+            return image, {"tool": tool_name, "size": image.size}
+
+        raise ValueError(f"Unknown tool name: {tool_name}")
+
+    def resize_current_image(self, args):
+        scale = args.get("scale")
+        width = args.get("width")
+        height = args.get("height")
+
+        if scale is not None:
+            if not isinstance(scale, (int, float)) or scale <= 0:
+                raise ValueError("RESIZE ARGUMENTS ARE INVALID")
+            width = int(round(self.width * scale))
+            height = int(round(self.height * scale))
+        elif width is not None and height is None:
+            if not isinstance(width, int) or width <= 0:
+                raise ValueError("RESIZE ARGUMENTS ARE INVALID")
+            height = int(round(self.height * width / self.width))
+        elif height is not None and width is None:
+            if not isinstance(height, int) or height <= 0:
+                raise ValueError("RESIZE ARGUMENTS ARE INVALID")
+            width = int(round(self.width * height / self.height))
+
+        if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+            raise ValueError("RESIZE ARGUMENTS ARE INVALID")
+        if width * height > self.max_resize_pixels:
+            raise ValueError("RESIZE TARGET IS TOO LARGE")
+
+        image = self.current_image.resize((width, height), Image.Resampling.LANCZOS)
+        return image, {"width": width, "height": height, "size": image.size}
 
     def validate_bbox(self, left, top, right, bottom):
         try:
